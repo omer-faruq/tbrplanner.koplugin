@@ -598,6 +598,26 @@ function DB.getWishlistItems(filters)
     end)
 end
 
+function DB.getArchiveItems(filters)
+    DB.init()
+    local base_filters = filters or {}
+    local effective_filters = {}
+    for k, v in pairs(base_filters) do
+        effective_filters[k] = v
+    end
+    effective_filters.include_abandoned = true
+    effective_filters.include_hidden = true
+    return withConnection(function(conn)
+        local base_sql = [[SELECT id, title, author, status, priority, doc_path, note,
+                                  created_at, planned_start_date, planned_end_date,
+                                  actual_start_date, actual_end_date, source,
+                                  snoozed_until_date, is_hidden
+                           FROM tbr_items
+                           WHERE status IN ('finished','abandoned')]]
+        return buildListItems(conn, base_sql, nil, effective_filters)
+    end)
+end
+
 function DB.getPlannedItems(filters)
     DB.init()
     local base_filters = filters or {}
@@ -606,6 +626,7 @@ function DB.getPlannedItems(filters)
         effective_filters[k] = v
     end
     effective_filters.sort_mode = "start_date_asc"
+    effective_filters.include_hidden = true
     return withConnection(function(conn)
         local base_sql = [[SELECT id, title, author, status, priority, doc_path, note,
                                   created_at, planned_start_date, planned_end_date,
@@ -671,7 +692,7 @@ function DB.getPlannedItemsByMonth(month, filters)
     local items_by_day = {}
 
     withConnection(function(conn)
-        local sql = [[SELECT id, title, author, status, priority, doc_path, planned_start_date, planned_end_date
+        local sql = [[SELECT id, title, author, status, priority, doc_path, note, planned_start_date, planned_end_date
                       FROM tbr_items
                       WHERE (planned_start_date IS NOT NULL OR planned_end_date IS NOT NULL)]]
         local bindings = {}
@@ -811,6 +832,7 @@ function DB.getPlannedItemsByMonth(month, filters)
                         status = row.status,
                         priority = tonumber(row.priority) or 0,
                         doc_path = row.doc_path,
+                        note = row.note,
                         tags = tags_by_item_id[item_id] or {},
                         start_date = row.planned_start_date,
                         end_date = row.planned_end_date,

@@ -27,6 +27,10 @@ local ItemDialog = require("tbrplanner_item_dialog")
 local FileManager = require("apps/filemanager/filemanager")
 local _ = require("gettext")
 local MultiInputDialog = require("ui/widget/multiinputdialog")
+local InputDialog = require("ui/widget/inputdialog")
+local TextBoxWidget = require("ui/widget/textboxwidget")
+local ScrollableContainer = require("ui/widget/container/scrollablecontainer")
+local LineWidget = require("ui/widget/linewidget")
 
 local Screen = Device.screen
 local Input = Device.input
@@ -44,6 +48,16 @@ local function normalizeDateString(value)
         return nil
     end
     return string.format("%s-%s-%s", y, m, d)
+end
+
+local function formatStatusTitle(status, title)
+    local t = title or ""
+    if status == "finished" then
+        return t ~= "" and ("✔ " .. t) or "✔"
+    elseif status == "abandoned" then
+        return t ~= "" and ("❌ " .. t) or "❌"
+    end
+    return t
 end
 
 local CalendarDay = InputContainer:extend{
@@ -178,7 +192,8 @@ function CalendarWeek:addDay(calday_widget)
         if item then
             this_day_items[i] = {
                 id = item.id,
-                title = item.title or "",
+                status = item.status,
+                title = formatStatusTitle(item.status, item.title),
                 author = item.author or "",
                 span_days = 1,
                 start_day = this_day_index,
@@ -251,6 +266,11 @@ function CalendarWeek:update()
                 local colors = SPAN_COLORS_RGB
                 local idx = ((item.id or 0) % #colors) + 1
                 local fgcolor, bgcolor = unpack(colors[idx])
+
+                if item.status == "finished" or item.status == "abandoned" then
+                    fgcolor = Blitbuffer.COLOR_DARK_GRAY
+                    bgcolor = Blitbuffer.COLOR_WHITE
+                end
 
                 local offset_x = (col - 1) * (self.day_width + self.day_padding)
                 local offset_y = row * self.span_height + offset_y_fixup
@@ -351,6 +371,9 @@ function CalendarView:init()
         h = self.height or Screen:getHeight(),
     }
 
+    self.filters = self.filters or {}
+    self.filters.include_abandoned = true
+
     if Device:hasKeys() then
         self.key_events.Close = { { Input.group.Back } }
         self.key_events.NextMonth = { { Input.group.PgFwd } }
@@ -370,7 +393,7 @@ function CalendarView:init()
     self.inner_padding = Size.padding.small
 
     if not self.cur_month then
-        self.cur_month = os.date("%Y-%m", os.time())
+        self.cur_month = tostring(os.date("%Y-%m", os.time()))
     end
 
     self.content_width = self.dimen.w - 2 * self.outer_padding
@@ -483,16 +506,28 @@ function CalendarView:init()
 end
 
 function CalendarView:_getMonthBounds()
-    local y, m = self.cur_month:match("^(%d%d%d%d)%-(%d%d)$")
+    local cur_month = tostring(self.cur_month or "")
+    local y, m = cur_month:match("^(%d%d%d%d)%-(%d%d)$")
     if not y or not m then
         local now = os.time()
-        y = os.date("%Y", now)
-        m = os.date("%m", now)
+        y = tostring(os.date("%Y", now))
+        m = tostring(os.date("%m", now))
     end
-    y = tonumber(y)
-    m = tonumber(m)
+    y = tonumber(tostring(y))
+    m = tonumber(tostring(m))
+    if not y or not m then
+        local now = os.time()
+        y = tonumber(tostring(os.date("%Y", now)))
+        m = tonumber(tostring(os.date("%m", now)))
+    end
+    if not y or not m then
+        return os.time(), os.time()
+    end
+
     local month_start_ts = os.time({ year = y, month = m, day = 1, hour = 0, min = 0, sec = 0 })
-    local next_month_ts = os.time({ year = m == 12 and (y + 1) or y, month = m == 12 and 1 or (m + 1), day = 1, hour = 0, min = 0, sec = 0 })
+    local next_year = (m == 12) and (y + 1) or y
+    local next_month = (m == 12) and 1 or (m + 1)
+    local next_month_ts = os.time({ year = next_year, month = next_month, day = 1, hour = 0, min = 0, sec = 0 })
     local month_end_ts = next_month_ts - 86400
     return month_start_ts, month_end_ts
 end
@@ -503,7 +538,7 @@ function CalendarView:_populateItems()
     local month_start_ts, _ = self:_getMonthBounds()
     local month_start_date = os.date("*t", month_start_ts)
 
-    local month_text = datetime.longMonthTranslation[os.date("%B", month_start_ts)] .. os.date(" %Y", month_start_ts)
+    local month_text = datetime.longMonthTranslation[tostring(os.date("%B", month_start_ts))] .. tostring(os.date(" %Y", month_start_ts))
     self.page_info_text:setText(month_text)
     self.page_info:resetLayout()
 
@@ -721,13 +756,16 @@ function CalendarView:_showDayItems(day_s, items)
     })
 
     for _, item in ipairs(items) do
-        local label = item.title or ""
+        local label = formatStatusTitle(item.status, item.title)
         if item.author and item.author ~= "" then
             label = string.format("%s (%s)", label, item.author)
         end
+        local is_archived = item.status == "finished" or item.status == "abandoned"
         table.insert(rows, {
             {
                 text = label,
+                enabled = not is_archived,
+                allow_tap_when_disabled = is_archived,
                 callback = function()
                     self:_showSingleItem(day_s, item)
                 end,
@@ -747,6 +785,8 @@ function CalendarView:_showSingleItem(day_s, item)
     end
 
     local is_planned_like = item.status == "planned" or item.status == "started" or item.status == "paused"
+
+    local dialog_title = formatStatusTitle(item.status, item.title)
 
     local function show_details()
         local d = ItemDialog:new()
@@ -906,8 +946,18 @@ function CalendarView:_showSingleItem(day_s, item)
                         return
                     end
 
-                    local original_start_ts = os.time({ year = tonumber(y1), month = tonumber(m1), day = tonumber(d1), hour = 0, min = 0, sec = 0 })
-                    local original_end_ts = os.time({ year = tonumber(y2), month = tonumber(m2), day = tonumber(d2), hour = 0, min = 0, sec = 0 })
+                    local y1n, m1n, d1n = tonumber(y1), tonumber(m1), tonumber(d1)
+                    local y2n, m2n, d2n = tonumber(y2), tonumber(m2), tonumber(d2)
+                    local nyn, nmn, ndn = tonumber(ny), tonumber(nm), tonumber(nd)
+                    if not y1n or not m1n or not d1n or not y2n or not m2n or not d2n or not nyn or not nmn or not ndn then
+                        UIManager:show(InfoMessage:new{
+                            text = _("Cannot keep the time: dates are invalid."),
+                        })
+                        return
+                    end
+
+                    local original_start_ts = os.time({ year = y1n, month = m1n, day = d1n, hour = 0, min = 0, sec = 0 })
+                    local original_end_ts = os.time({ year = y2n, month = m2n, day = d2n, hour = 0, min = 0, sec = 0 })
                     local delta = original_end_ts - original_start_ts
                     if delta < 0 then
                         UIManager:show(InfoMessage:new{
@@ -916,7 +966,7 @@ function CalendarView:_showSingleItem(day_s, item)
                         return
                     end
 
-                    local new_start_ts = os.time({ year = tonumber(ny), month = tonumber(nm), day = tonumber(nd), hour = 0, min = 0, sec = 0 })
+                    local new_start_ts = os.time({ year = nyn, month = nmn, day = ndn, hour = 0, min = 0, sec = 0 })
                     local new_end_ts = new_start_ts + delta
                     local new_end_s = os.date("%Y-%m-%d", new_end_ts)
 
@@ -934,6 +984,115 @@ function CalendarView:_showSingleItem(day_s, item)
         }
         UIManager:show(edit_dialog)
         edit_dialog:onShowKeyboard()
+    end
+
+    local function edit_note()
+        if not item.id then
+            return
+        end
+
+        local input_dialog
+        input_dialog = InputDialog:new{
+            title = _("Note"),
+            input = item.note or "",
+            fullscreen = true,
+            condensed = true,
+            allow_newline = true,
+            add_nav_bar = true,
+            save_callback = function(content)
+                DB.updateItem(item.id, { note = content })
+                item.note = content
+                self:_populateItems()
+                UIManager:setDirty(self, "full")
+                return true
+            end,
+        }
+
+        UIManager:show(input_dialog)
+        input_dialog:onShowKeyboard()
+    end
+
+    local function show_note()
+        if not item.id then
+            return
+        end
+
+        local dialog
+        local dialog_width = math.floor(math.min(Screen:getWidth(), Screen:getHeight()) * 0.9)
+        local note_text = item.note or ""
+        if note_text == "" then
+            note_text = _("(empty)")
+        end
+
+        dialog = ButtonDialog:new{
+            title = dialog_title ~= "" and dialog_title or _("Note"),
+            width = dialog_width,
+            buttons = {
+                {
+                    {
+                        text = _("Edit"),
+                        callback = function()
+                            if dialog then
+                                UIManager:close(dialog)
+                            end
+                            edit_note()
+                        end,
+                    },
+                    {
+                        text = _("Clear"),
+                        callback = function()
+                            UIManager:show(ConfirmBox:new{
+                                text = _("Clear note?"),
+                                ok_text = _("Clear"),
+                                ok_callback = function()
+                                    DB.updateItem(item.id, { note = "" })
+                                    item.note = ""
+                                    self:_populateItems()
+                                    UIManager:setDirty(self, "full")
+                                    if dialog then
+                                        UIManager:close(dialog)
+                                    end
+                                end,
+                            })
+                        end,
+                    },
+                    {
+                        text = _("Close"),
+                        callback = function()
+                            if dialog then
+                                UIManager:close(dialog)
+                            end
+                        end,
+                    },
+                },
+            },
+        }
+
+        dialog:addWidget(LineWidget:new{
+            dimen = Geom:new{ w = dialog_width, h = Size.line.thick },
+            background = Blitbuffer.COLOR_DARK_GRAY,
+        })
+
+        local note_container_width = dialog_width - 2 * Size.padding.large
+        local scrollbar_pad = 0
+        if ScrollableContainer and ScrollableContainer.getScrollbarWidth then
+            scrollbar_pad = ScrollableContainer:getScrollbarWidth()
+        end
+        local note_width = math.max(10, note_container_width - scrollbar_pad)
+        local note_widget = TextBoxWidget:new{
+            text = note_text,
+            face = Font:getFace("smallinfofont"),
+            width = note_width,
+        }
+        local note_max_height = math.floor(Screen:getHeight() * 0.55)
+        local note_scroll = ScrollableContainer:new{
+            dimen = Geom:new{ w = note_container_width, h = note_max_height },
+            show_parent = dialog,
+            note_widget,
+        }
+        dialog:addWidget(note_scroll)
+
+        UIManager:show(dialog)
     end
 
     local function confirm_delete()
@@ -966,6 +1125,71 @@ function CalendarView:_showSingleItem(day_s, item)
         DB.moveItemToWishlist(item.id)
         self:_populateItems()
         UIManager:setDirty(self, "full")
+    end
+
+    local function mark_complete()
+        if not item.id then
+            return
+        end
+        DB.updateItem(item.id, { status = "finished" })
+        item.status = "finished"
+        self:_populateItems()
+        UIManager:setDirty(self, "full")
+    end
+
+    local function mark_dnf()
+        if not item.id then
+            return
+        end
+        DB.updateItem(item.id, { status = "abandoned" })
+        item.status = "abandoned"
+        self:_populateItems()
+        UIManager:setDirty(self, "full")
+    end
+
+    local function show_move_dialog()
+        local d
+        d = ButtonDialog:new{
+            title = _("Move"),
+            buttons = {
+                {
+                    {
+                        text = _("Move to wishlist"),
+                        callback = function()
+                            UIManager:close(d)
+                            move_to_wishlist()
+                        end,
+                    },
+                },
+                {
+                    {
+                        text = _("Mark as finished"),
+                        callback = function()
+                            UIManager:close(d)
+                            mark_complete()
+                        end,
+                    },
+                },
+                {
+                    {
+                        text = _("Mark as abandoned (DNF)"),
+                        callback = function()
+                            UIManager:close(d)
+                            mark_dnf()
+                        end,
+                    },
+                },
+                {
+                    {
+                        text = _("Cancel"),
+                        callback = function()
+                            UIManager:close(d)
+                        end,
+                    },
+                },
+            },
+        }
+        UIManager:show(d)
     end
 
     local dialog
@@ -1009,12 +1233,21 @@ function CalendarView:_showSingleItem(day_s, item)
             first_row,
             {
                 {
-                    text = _("Move to wishlist"),
+                    text = _("Note"),
                     callback = function()
                         if dialog then
                             UIManager:close(dialog)
                         end
-                        move_to_wishlist()
+                        show_note()
+                    end,
+                },
+                {
+                    text = _("Move"),
+                    callback = function()
+                        if dialog then
+                            UIManager:close(dialog)
+                        end
+                        show_move_dialog()
                     end,
                 },
                 {
@@ -1032,6 +1265,15 @@ function CalendarView:_showSingleItem(day_s, item)
             first_row,
             {
                 {
+                    text = _("Note"),
+                    callback = function()
+                        if dialog then
+                            UIManager:close(dialog)
+                        end
+                        show_note()
+                    end,
+                },
+                {
                     text = _("Close"),
                     callback = function()
                         if dialog then
@@ -1044,19 +1286,22 @@ function CalendarView:_showSingleItem(day_s, item)
     end
 
     dialog = ButtonDialog:new{
-        title = item.title or day_s,
+        title = dialog_title ~= "" and dialog_title or day_s,
         buttons = buttons,
     }
     UIManager:show(dialog)
 end
 
 function CalendarView:nextMonth()
-    local y, m = self.cur_month:match("^(%d%d%d%d)%-(%d%d)$")
+    local y, m = tostring(self.cur_month or ""):match("^(%d%d%d%d)%-(%d%d)$")
     if not y or not m then
         return
     end
-    y = tonumber(y)
-    m = tonumber(m)
+    y = tonumber(tostring(y))
+    m = tonumber(tostring(m))
+    if not y or not m then
+        return
+    end
     m = m + 1
     if m > 12 then
         m = 1
@@ -1068,12 +1313,15 @@ function CalendarView:nextMonth()
 end
 
 function CalendarView:prevMonth()
-    local y, m = self.cur_month:match("^(%d%d%d%d)%-(%d%d)$")
+    local y, m = tostring(self.cur_month or ""):match("^(%d%d%d%d)%-(%d%d)$")
     if not y or not m then
         return
     end
-    y = tonumber(y)
-    m = tonumber(m)
+    y = tonumber(tostring(y))
+    m = tonumber(tostring(m))
+    if not y or not m then
+        return
+    end
     m = m - 1
     if m < 1 then
         m = 12
