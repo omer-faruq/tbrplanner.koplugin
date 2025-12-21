@@ -1181,6 +1181,19 @@ function CalendarView:_showSingleItem(day_s, item)
                 },
                 {
                     {
+                        text = ((tonumber(item.is_hidden) or 0) == 1) and _("Show on calendar") or _("Hide from calendar"),
+                        callback = function()
+                            local currently_hidden = (tonumber(item.is_hidden) or 0) == 1
+                            UIManager:close(d)
+                            DB.updateItem(item.id, { is_hidden = not currently_hidden })
+                            item.is_hidden = currently_hidden and 0 or 1
+                            self:_populateItems()
+                            UIManager:setDirty(self, "full")
+                        end,
+                    },
+                },
+                {
+                    {
                         text = _("Cancel"),
                         callback = function()
                             UIManager:close(d)
